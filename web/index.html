@@ -4,9 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Explore light: what Landsat sees</title>
-  <link
-    rel="stylesheet"
-    href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+  <!-- Served from here, not a CDN: school web filters may block those. -->
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="spectral.css" />
 </head>
@@ -190,7 +189,7 @@
 
   <div id="tooltip" class="tooltip" hidden></div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
   <script src="spectral-content.js"></script>
   <script src="spectral-charts.js"></script>
   <script src="spectral.js"></script>

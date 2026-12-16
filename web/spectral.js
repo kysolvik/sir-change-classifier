@@ -76,9 +76,7 @@ init();
 
 async function init() {
   try {
-    const r = await fetch("/api/spectral/config");
-    if (!r.ok) throw new Error(r.status);
-    config = await r.json();
+    config = await withRetry(async () => (await get("/api/spectral/config")).json());
   } catch (e) {
     return status("Could not reach the server. Reload the page to try again.", true);
   }
@@ -136,25 +134,11 @@ function loadCube(areaId, year) {
 
 async function fetchCube(areaId, year) {
   const info = config.areas.find((a) => a.id === areaId);
-  const r = await fetch(`/api/spectral/cube/${areaId}/${year}?v=${config.version}`);
-  if (!r.ok) throw new Error(await errorMessage(r));
   const n = info.size_px ** 2;
-  const total = n * config.bands.length;
-
-  // Read in chunks so a slow connection shows progress.
-  const reader = r.body.getReader();
-  const chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    progress(`${info.name} ${year}`, Math.min(99, Math.round((100 * got) / total)));
-  }
-  const raw = new Uint8Array(got);
-  let at = 0;
-  for (const c of chunks) { raw.set(c, at); at += c.length; }
+  const raw = await withRetry(
+    () => downloadCube(info, year, n * config.bands.length),
+    () => status(`Having trouble loading ${info.name} ${year}. Trying again…`),
+  );
 
   const headLen = new DataView(raw.buffer).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + headLen)));
@@ -168,6 +152,28 @@ async function fetchCube(areaId, year) {
   const planes = {};
   header.bands.forEach((name, b) => { planes[name] = data.subarray(b * n, (b + 1) * n); });
   return { area: areaId, year, header, planes, size: w };
+}
+
+async function downloadCube(info, year, total) {
+  const r = await get(`/api/spectral/cube/${info.id}/${year}?v=${config.version}`);
+
+  // Read in chunks so a slow connection shows progress.
+  const reader = r.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    progress(`${info.name} ${year}`, Math.min(99, Math.round((100 * got) / total)));
+  }
+  // Cut off early, or a web filter's "blocked" page instead of the map.
+  if (got <= total) throw new Error("the map data arrived incomplete. Check the connection and pick the year again.");
+  const raw = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { raw.set(c, at); at += c.length; }
+  return raw;
 }
 
 // Web Mercator, matching the grid the server built.
@@ -626,9 +632,8 @@ async function ensureSeries() {
   const missing = pins().filter((p) => !seriesMemo.has(key(p)));
   if (missing.length) {
     const pts = missing.map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(";");
-    const r = await fetch(`/api/spectral/series/${id}?points=${encodeURIComponent(pts)}`);
-    if (!r.ok) throw new Error(await errorMessage(r));
-    const d = await r.json();
+    const d = await withRetry(async () =>
+      (await get(`/api/spectral/series/${id}?points=${encodeURIComponent(pts)}`)).json());
     missing.forEach((p, i) => seriesMemo.set(key(p), d.series[i]));
   }
   return pins().map((p) => ({ p, epochs: seriesMemo.get(key(p)) }));
@@ -636,10 +641,8 @@ async function ensureSeries() {
 function ensureStats() {
   const id = state.area;
   if (!statsMemo.has(id)) {
-    const promise = fetch(`/api/spectral/stats/${id}?v=${config.version}`).then(async (r) => {
-      if (!r.ok) throw new Error(await errorMessage(r));
-      return (await r.json()).epochs;
-    });
+    const promise = withRetry(async () =>
+      (await (await get(`/api/spectral/stats/${id}?v=${config.version}`)).json()).epochs);
     promise.catch(() => statsMemo.delete(id));
     statsMemo.set(id, promise);
   }
@@ -1099,6 +1102,32 @@ function status(msg, isError) {
 }
 function hideStatus() { $("status").hidden = true; }
 function progress(what, percent) { status(`Loading ${what}… ${percent}%`); }
+
+// A whole class shares one wifi and one server, so a busy moment or a dropped connection
+// is normal: wait a little (not all at the same time) and try twice more.
+const RETRY_WAITS = [1000, 3000]; // ms
+async function withRetry(task, onRetry = () => {}) {
+  for (let i = 0; ; i++) {
+    try {
+      return await task();
+    } catch (e) {
+      if (e.final) throw e;
+      if (i === RETRY_WAITS.length) {
+        // fetch() reports every lost connection as a TypeError with a cryptic message.
+        throw e instanceof TypeError ? new Error("the connection dropped. Check the wifi and try again.") : e;
+      }
+      onRetry();
+      await new Promise((done) => setTimeout(done, RETRY_WAITS[i] * (0.5 + Math.random())));
+    }
+  }
+}
+async function get(url) {
+  const r = await fetch(url);
+  if (r.ok) return r;
+  const e = new Error(await errorMessage(r));
+  e.final = ![429, 500, 502, 503, 504].includes(r.status); // trying again won't help
+  throw e;
+}
 
 async function errorMessage(r) {
   if (r.status === 429) return "Too many requests. Wait a moment and try again.";

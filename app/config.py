@@ -30,11 +30,16 @@ MIN_POINTS_TOTAL = 2  # need at least two labelled points across >=2 classes
 # Per-IP limit on /classify and /compare. A whole classroom behind one school NAT
 # shares an IP, so this must cover ~20 students, not one.
 RATE_LIMIT = os.environ.get("RATE_LIMIT", "60/minute")
-# Per-IP limit on imagery views. Cheap once cached, and students flip through
-# years quickly, so this is looser than RATE_LIMIT.
-IMAGERY_RATE_LIMIT = os.environ.get("IMAGERY_RATE_LIMIT", "240/minute")
-# Per-IP limit on every path (static files included) — a cheap flood guard.
-RATE_LIMIT_DEFAULT = os.environ.get("RATE_LIMIT_DEFAULT", "300/minute")
+# Per-IP limit on imagery views and Explore light data. Cheap once cached, and
+# students flip through years quickly, so this is looser than RATE_LIMIT.
+IMAGERY_RATE_LIMIT = os.environ.get("IMAGERY_RATE_LIMIT", "600/minute")
+# Per-IP limit on every path (static files included) — a cheap flood guard. One page
+# load is ~12 requests, so a class of 35 opening the site together is ~420.
+RATE_LIMIT_DEFAULT = os.environ.get("RATE_LIMIT_DEFAULT", "1500/minute")
+# Classify/compare/evaluate jobs running at once per worker process; the rest wait their
+# turn. Each holds up to three ~64 MB windows and already uses every CPU. Measured with 35
+# students at once on 2 vCPU / 2 GB: 1 job peaks at 1.8 GB, 2 jobs hit the limit and are slower.
+CLASSIFY_CONCURRENCY = int(os.environ.get("CLASSIFY_CONCURRENCY", "1"))
 # Hard cap on classify+compare calls per worker process per hour, regardless of
 # IP. With Cloud Run max-instances this bounds total CPU spend even against a
 # botnet rotating IPs (total = cap x workers x max instances).
@@ -117,7 +122,7 @@ LANDSAT_ETM_TO_OLI = {  # band: (slope, intercept)
 }
 # Bump when compositing changes so stale cached composites are not reused. The
 # harmonisation setting is part of the key too (see cache.EmbeddingCache.key).
-LANDSAT_CACHE_VERSION = "v3"
+LANDSAT_CACHE_VERSION = "v4"  # v4: scene edges no longer averaged in as real pixels
 
 # --- Spectral mode ("Explore light") -----------------------------------------
 # Areas, epochs and packing live in app/spectral.py. Bump when they change in a way

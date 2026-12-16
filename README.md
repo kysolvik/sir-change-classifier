@@ -116,9 +116,10 @@ uv run pytest -m live         # tests that read the REAL sources (network, ~4 mi
 | `LANDSAT_MAX_SCENES` / `LANDSAT_CLOUD_MAX` / `LANDSAT_RES_M` | `12` / `40` / `30` | Compositing knobs. |
 | `LANDSAT_LOAD_THREADS` | `16` | Parallel scene reads per composite (~15 s vs ~90 s single-threaded). |
 | `LANDSAT_HARMONIZE` | `0` | `1` applies the Roy et al. (2016) TM/ETM+→OLI adjustment (pre-collection coefficients; experimental). |
-| `IMAGERY_RATE_LIMIT` | `240/minute` | Per-IP limit on `/api/imagery` (cheap once cached; students flip years fast). |
+| `IMAGERY_RATE_LIMIT` | `600/minute` | Per-IP limit on `/api/imagery` and Explore light data (cheap once cached; students flip years fast). |
 | `RATE_LIMIT` | `60/minute` | Per-IP limit on `/classify` and `/compare` (a classroom behind one NAT shares an IP). |
-| `RATE_LIMIT_DEFAULT` | `300/minute` | Per-IP limit on every path, static files included. |
+| `RATE_LIMIT_DEFAULT` | `1500/minute` | Per-IP limit on every path, static files included (one page load is ~12 requests, and a whole school shares an IP). |
+| `CLASSIFY_CONCURRENCY` | `1` | Classifier jobs running at once per worker process; the rest wait. Bounds memory; more is not faster. |
 | `GLOBAL_CLASSIFY_PER_HOUR` | `150` | Classify+compare calls per worker process per hour, all IPs combined; beyond it the API returns 503. |
 | `SPECTRAL_BUILD_ON_REQUEST` | `1` locally, `0` with a GCS cache | Whether Explore light may build a missing area-year on request (~1 min, >1 GB RAM for NYC). |
 | `GLOBAL_CUBES_PER_HOUR` | `1000` | Explore light downloads per worker process per hour, all IPs combined (a class of 25 uses ~500). |
@@ -147,7 +148,21 @@ bounded, though: each of the 252 (preset, year) pairs is built at most once.
 service account that can only touch that bucket, then builds and deploys from source. On the
 first run it also sets up a billing budget and a request-flood alert. On redeploys, set
 `SKIP_ALERTS=1` to skip that part. You can override `REGION`, `SERVICE`, `MAX_INSTANCES`,
-`BUDGET_USD` and `ALERT_EMAIL`.
+`MIN_INSTANCES`, `CONCURRENCY`, `BUDGET_USD` and `ALERT_EMAIL`.
+
+## Using it at a school
+
+School laptops often run a web filter. Before class, open **`/check.html`** on a student
+laptop, signed in as a student, on the classroom wifi: it shows what works and which address
+to ask the school's tech contact to allow. Explore light only needs this site itself. The
+satellite photos behind the maps come from `server.arcgisonline.com`; the classifier relies on
+them and also looks up photo dates at `services.arcgisonline.com`.
+
+On a class day, keep one instance awake so the first student doesn't wait, and undo it after:
+
+```bash
+gcloud run services update sir-classifier --region us-east1 --project solvik-montero-sir --min-instances 1   # then 0
+```
 
 ## Data & licensing
 

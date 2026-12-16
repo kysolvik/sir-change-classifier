@@ -211,6 +211,8 @@ def _png_data_url(png: bytes) -> str:
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    # See config.CLASSIFY_CONCURRENCY. Made here so it belongs to the running event loop.
+    app.state.classify_slots = asyncio.Semaphore(config.CLASSIFY_CONCURRENCY)
     # Warm the tile index in the background so the first request is fast without
     # blocking readiness.
     task = asyncio.create_task(embeddings.get_index())
@@ -283,29 +285,30 @@ def create_app() -> FastAPI:
         box = geo.build_box(body.lon, body.lat)
         _require_source_allowed(box, body.feature_source)
         src = body.feature_source
-        try:
-            train_win = await cache.get_or_read(box, body.training_year, src)
-            target_win = (
-                train_win
-                if body.target_year == body.training_year
-                else await cache.get_or_read(box, body.target_year, src)
-            )
-        except embeddings.NoDataError as exc:
-            raise HTTPException(422, str(exc))
+        async with request.app.state.classify_slots:
+            try:
+                train_win = await cache.get_or_read(box, body.training_year, src)
+                target_win = (
+                    train_win
+                    if body.target_year == body.training_year
+                    else await cache.get_or_read(box, body.target_year, src)
+                )
+            except embeddings.NoDataError as exc:
+                raise HTTPException(422, str(exc))
 
-        class_names = [c.name for c in body.classes]
-        colors = [c.color for c in body.classes]
-        try:
-            result = await asyncio.to_thread(
-                classify.train_and_predict,
-                train_win,
-                target_win,
-                body.points,
-                class_names,
-                body.classifier,
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            class_names = [c.name for c in body.classes]
+            colors = [c.color for c in body.classes]
+            try:
+                result = await asyncio.to_thread(
+                    classify.train_and_predict,
+                    train_win,
+                    target_win,
+                    body.points,
+                    class_names,
+                    body.classifier,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
 
         png = await asyncio.to_thread(colorize.labels_to_png, result.labels, colors)
         min_lon, min_lat, max_lon, max_lat = box.lonlat_bounds()
@@ -340,31 +343,32 @@ def create_app() -> FastAPI:
         box = geo.build_box(body.lon, body.lat)
         _require_source_allowed(box, body.feature_source)
         src = body.feature_source
-        try:
-            train_win = await cache.get_or_read(box, body.training_year, src)
-            win_a = (
-                train_win
-                if body.year_a == body.training_year
-                else await cache.get_or_read(box, body.year_a, src)
-            )
-            if body.year_b == body.training_year:
-                win_b = train_win
-            elif body.year_b == body.year_a:
-                win_b = win_a
-            else:
-                win_b = await cache.get_or_read(box, body.year_b, src)
-        except embeddings.NoDataError as exc:
-            raise HTTPException(422, str(exc))
+        async with request.app.state.classify_slots:
+            try:
+                train_win = await cache.get_or_read(box, body.training_year, src)
+                win_a = (
+                    train_win
+                    if body.year_a == body.training_year
+                    else await cache.get_or_read(box, body.year_a, src)
+                )
+                if body.year_b == body.training_year:
+                    win_b = train_win
+                elif body.year_b == body.year_a:
+                    win_b = win_a
+                else:
+                    win_b = await cache.get_or_read(box, body.year_b, src)
+            except embeddings.NoDataError as exc:
+                raise HTTPException(422, str(exc))
 
-        class_names = [c.name for c in body.classes]
-        try:
-            trained = await asyncio.to_thread(
-                classify.train_model, train_win, body.points, class_names, body.classifier
-            )
-            labels_a = await asyncio.to_thread(classify.predict_window, trained, win_a)
-            labels_b = await asyncio.to_thread(classify.predict_window, trained, win_b)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            class_names = [c.name for c in body.classes]
+            try:
+                trained = await asyncio.to_thread(
+                    classify.train_model, train_win, body.points, class_names, body.classifier
+                )
+                labels_a = await asyncio.to_thread(classify.predict_window, trained, win_a)
+                labels_b = await asyncio.to_thread(classify.predict_window, trained, win_b)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
 
         ids, observed, compared_pixels = classify.transition_map(
             labels_a, labels_b, len(class_names)
@@ -426,23 +430,24 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "No feature source covers this year and area.")
         _require_capacity()
 
-        wins = {}
-        for sid in candidates:
-            try:
-                wins[sid] = await cache.get_or_read(box, body.training_year, sid)
-            except embeddings.NoDataError as exc:
-                label = config.FEATURE_SOURCES[sid].label
-                skipped.append({"source": sid, "label": label, "reason": str(exc)})
-        if not wins:
-            raise HTTPException(422, "No feature source has data here for that year.")
+        async with request.app.state.classify_slots:
+            wins = {}
+            for sid in candidates:
+                try:
+                    wins[sid] = await cache.get_or_read(box, body.training_year, sid)
+                except embeddings.NoDataError as exc:
+                    label = config.FEATURE_SOURCES[sid].label
+                    skipped.append({"source": sid, "label": label, "reason": str(exc)})
+            if not wins:
+                raise HTTPException(422, "No feature source has data here for that year.")
 
-        class_names = [c.name for c in body.classes]
-        try:
-            results, n_shared = await asyncio.to_thread(
-                classify.compare_sources, wins, body.points, class_names, body.classifier
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            class_names = [c.name for c in body.classes]
+            try:
+                results, n_shared = await asyncio.to_thread(
+                    classify.compare_sources, wins, body.points, class_names, body.classifier
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
 
         return JSONResponse(
             {

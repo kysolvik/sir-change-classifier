@@ -1,6 +1,11 @@
 """API tests. The embedding source is stubbed (no network): the cache's reader
 returns the synthetic separable window, so the real classify/colorize pipeline
 and endpoint validation are exercised end to end."""
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -194,6 +199,50 @@ def test_default_limit_covers_static_files_per_ip(client, monkeypatch):
     assert client.get("/", headers={"X-Forwarded-For": "1.1.1.1"}).status_code == 429
     # A different client is unaffected.
     assert client.get("/", headers={"X-Forwarded-For": "2.2.2.2"}).status_code == 200
+
+
+def test_pages_load_nothing_from_other_sites():
+    """School web filters may block CDNs, and the pages are dead without Leaflet."""
+    pages = sorted(main.WEB_DIR.glob("*.html"))
+    assert {p.name for p in pages} >= {"index.html", "classifier.html", "check.html"}
+    for page in pages:
+        urls = re.findall(r'<(?:script|link|img)[^>]*?(?:src|href)="([^"]+)"', page.read_text())
+        assert urls, page.name
+        for url in urls:
+            assert "//" not in url and (main.WEB_DIR / url).is_file(), (page.name, url)
+
+
+def test_a_class_behind_one_address_is_not_limited(client):
+    """35 students open Explore light in the same minute, all from the school's one IP."""
+    home = (main.WEB_DIR / "index.html").read_text()
+    files = re.findall(r'<(?:script|link)[^>]*?(?:src|href)="([^"]+)"', home)
+    paths = ["/", *(f"/{f}" for f in files), "/data/nyc-boroughs.geojson", "/api/spectral/config"]
+    codes = {client.get(p).status_code for _ in range(35) for p in paths}
+    assert codes == {200}
+    # ...and each one opens several maps (404 here: only the rate limit matters).
+    cubes = {client.get("/api/spectral/cube/nowhere/2020").status_code for _ in range(35 * 6)}
+    assert cubes == {404}
+
+
+def test_classifier_jobs_wait_their_turn(client, monkeypatch):
+    """Each job holds large windows, so too many at once would run out of memory."""
+    real, lock, running, peak = main.classify.train_and_predict, threading.Lock(), 0, 0
+
+    def slow(*args):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return real(*args)
+
+    monkeypatch.setattr(main.classify, "train_and_predict", slow)
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(client.post, "/api/classify", json=_payload()) for _ in range(8)]
+        assert [j.result().status_code for j in jobs] == [200] * 8
+    assert peak == main.config.CLASSIFY_CONCURRENCY
 
 
 def test_static_files_gzipped_and_cacheable(client):

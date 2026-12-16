@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Will the site work here?</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    html, body { height: auto; }
+    main { max-width: 620px; margin: 0 auto; padding: 28px 16px 40px; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    p { font-size: 14.5px; line-height: 1.5; margin: 0 0 14px; }
+    #verdict { font-size: 17px; font-weight: 600; padding: 14px 16px; border-radius: 12px; background: #fff; border: 1px solid var(--line); }
+    #verdict.good { background: #e5f5ea; border-color: #2e9d57; }
+    #verdict.part { background: #fff5dc; border-color: #c98a00; }
+    #verdict.bad { background: #fdeaea; border-color: #c93636; }
+    ul { list-style: none; margin: 0 0 16px; padding: 0; }
+    li { display: flex; gap: 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
+    li b { display: block; font-size: 14.5px; }
+    li small { font-size: 13px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+    .mark { flex: 0 0 74px; font-size: 13px; font-weight: 700; color: var(--muted); padding-top: 1px; }
+    .good .mark { color: #1d7a40; }
+    .bad .mark { color: #b32626; }
+    .btn { width: auto; }
+    #where { font-size: 12.5px; color: var(--muted); margin-top: 16px; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Will the site work here?</h1>
+    <p>Open this page on a student laptop, signed in as a student, on the classroom wifi. Then take a screenshot of the result.</p>
+    <p id="verdict" role="status">Checking…</p>
+    <ul id="checks"></ul>
+    <button class="btn" id="again" type="button">Check again</button>
+    <p id="where"></p>
+  </main>
+
+  <script>
+    // Each check returns a short note, or throws. `needed`: Explore light can't run without it.
+    const CHECKS = [
+      { name: "Lesson site", host: location.host, needed: true, run: async () => {
+        const r = await fetch("/api/spectral/config", { cache: "no-store" });
+        if (!r.ok) throw new Error(`The server answered with error ${r.status}.`);
+        config = await r.json();
+        return "The site answers.";
+      } },
+      { name: "Map library", host: location.host, needed: true, run: () => new Promise((ok, fail) => {
+        const s = document.createElement("script");
+        s.src = "vendor/leaflet/leaflet.js";
+        s.onload = () => (window.L && L.map ? ok("Loaded.") : fail(new Error("Something else was sent in its place.")));
+        s.onerror = () => fail(new Error("It did not load."));
+        document.head.append(s);
+      }) },
+      { name: "Map data (the biggest download)", host: location.host, needed: true, run: async () => {
+        if (!config) throw new Error("Not tried, because the site didn’t answer.");
+        const area = config.areas[0], year = area.years[area.years.length - 1];
+        const t0 = performance.now();
+        const r = await fetch(`/api/spectral/cube/${area.id}/${year}?check=${Date.now()}`, { cache: "no-store" });
+        if (!r.ok) throw new Error(`The server answered with error ${r.status}.`);
+        const size = (await r.arrayBuffer()).byteLength;
+        const seconds = (performance.now() - t0) / 1000;
+        if (size <= area.size_px ** 2 * config.bands.length) throw new Error("It arrived incomplete, or a filter changed it.");
+        return `${area.name} ${year} arrived in ${seconds.toFixed(1)} seconds (about 5 MB).` +
+          (seconds > 20 ? " That is slow: have students work in pairs." : "");
+      } },
+      { name: "Satellite photo", host: "server.arcgisonline.com", needed: false, run: () => new Promise((ok, fail) => {
+        const img = new Image();
+        img.onload = () => (img.naturalWidth === 256 ? ok("Loaded.") : fail(new Error("Something else was sent in its place.")));
+        img.onerror = () => fail(new Error("It did not load."));
+        img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1539/1206?check=${Date.now()}`;
+      }) },
+    ];
+    const $ = (id) => document.getElementById(id);
+    const TIMEOUT = 90000;
+    let config = null;
+
+    async function runAll() {
+      config = null;
+      $("again").disabled = true;
+      $("verdict").className = "";
+      $("verdict").textContent = "Checking…";
+      $("checks").replaceChildren(...CHECKS.map((c) => {
+        const li = document.createElement("li");
+        li.innerHTML = '<span class="mark">Waiting</span><span><b></b><small></small></span>';
+        li.querySelector("b").textContent = c.name;
+        li.querySelector("small").textContent = c.host;
+        return li;
+      }));
+      const failed = [];
+      for (const [i, c] of CHECKS.entries()) {
+        const li = $("checks").children[i];
+        li.querySelector(".mark").textContent = "Checking";
+        let note, good = true;
+        try {
+          note = await Promise.race([c.run(), new Promise((_, no) => setTimeout(() => no(new Error("No answer after 90 seconds.")), TIMEOUT))]);
+        } catch (e) {
+          good = false;
+          note = e instanceof TypeError ? "The connection was blocked or dropped." : e.message;
+          failed.push(c);
+        }
+        li.className = good ? "good" : "bad";
+        li.querySelector(".mark").textContent = good ? "✓ Works" : "✕ Problem";
+        li.querySelector("small").textContent = `${note} (${c.host})`;
+      }
+      const v = $("verdict");
+      const hosts = [...new Set(failed.map((c) => c.host))].join(" and ");
+      if (!failed.length) {
+        v.className = "good";
+        v.textContent = "✓ Everything works. This laptop is ready for the lesson.";
+      } else if (failed.some((c) => c.needed)) {
+        v.className = "bad";
+        v.textContent = `✕ The lesson won’t work here yet. Ask the school’s tech contact to allow ${hosts}`;
+      } else {
+        v.className = "part";
+        v.textContent = `The lesson works, but without the satellite photo behind the maps. Ask the school’s tech contact to allow ${hosts}`;
+      }
+      $("where").textContent = `${new Date().toLocaleString()} · ${location.host} · ${navigator.userAgent}`;
+      $("again").disabled = false;
+    }
+    $("again").addEventListener("click", runAll);
+    runAll();
+  </script>
+</body>
+</html>

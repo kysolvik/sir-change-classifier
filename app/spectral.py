@@ -379,12 +379,13 @@ class SpectralStore:
     async def _window(self, area: Area, year: int) -> EmbeddingWindow:
         """Unpacked epoch, held in the same byte-budgeted RAM cache as the classifier."""
         key = self.key(area, year)
-        win = cache._hot_get(key)
-        if win is None:
-            q, _ = await asyncio.to_thread(unpack, await self.cube(area, year))
-            xmin, _, _, ymax = area.extent
-            win = EmbeddingWindow(np.ascontiguousarray(q), xmin, ymax, area.res, 3857)
-            cache._hot_put(key, win)
+        async with self._locks["window " + key]:  # a whole class asks at once: unpack it once
+            win = cache._hot_get(key)
+            if win is None:
+                q, _ = await asyncio.to_thread(unpack, await self.cube(area, year))
+                xmin, _, _, ymax = area.extent
+                win = EmbeddingWindow(np.ascontiguousarray(q), xmin, ymax, area.res, 3857)
+                cache._hot_put(key, win)
         return win
 
     async def series(self, area: Area, points: list[tuple[float, float]]) -> list[list]:
