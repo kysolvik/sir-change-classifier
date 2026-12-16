@@ -119,7 +119,7 @@ uv run pytest -m live         # tests that read the REAL sources (network, ~4 mi
 | `IMAGERY_RATE_LIMIT` | `600/minute` | Per-IP limit on `/api/imagery` and Explore light data (cheap once cached; students flip years fast). |
 | `RATE_LIMIT` | `60/minute` | Per-IP limit on `/classify` and `/compare` (a classroom behind one NAT shares an IP). |
 | `RATE_LIMIT_DEFAULT` | `1500/minute` | Per-IP limit on every path, static files included (one page load is ~12 requests, and a whole school shares an IP). |
-| `CLASSIFY_CONCURRENCY` | `2` | Classifier jobs running at once per worker process; the rest wait. Bounds memory. |
+| `CLASSIFY_CONCURRENCY` | `1` | Classifier jobs running at once per worker process; the rest wait. Bounds memory; more is not faster. |
 | `GLOBAL_CLASSIFY_PER_HOUR` | `150` | Classify+compare calls per worker process per hour, all IPs combined; beyond it the API returns 503. |
 | `SPECTRAL_BUILD_ON_REQUEST` | `1` locally, `0` with a GCS cache | Whether Explore light may build a missing area-year on request (~1 min, >1 GB RAM for NYC). |
 | `GLOBAL_CUBES_PER_HOUR` | `1000` | Explore light downloads per worker process per hour, all IPs combined (a class of 25 uses ~500). |

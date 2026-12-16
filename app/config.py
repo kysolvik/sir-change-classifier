@@ -37,8 +37,9 @@ IMAGERY_RATE_LIMIT = os.environ.get("IMAGERY_RATE_LIMIT", "600/minute")
 # load is ~12 requests, so a class of 35 opening the site together is ~420.
 RATE_LIMIT_DEFAULT = os.environ.get("RATE_LIMIT_DEFAULT", "1500/minute")
 # Classify/compare/evaluate jobs running at once per worker process; the rest wait their
-# turn. Each holds up to three ~64 MB windows, so this is what bounds memory.
-CLASSIFY_CONCURRENCY = int(os.environ.get("CLASSIFY_CONCURRENCY", "2"))
+# turn. Each holds up to three ~64 MB windows and already uses every CPU. Measured with 35
+# students at once on 2 vCPU / 2 GB: 1 job peaks at 1.8 GB, 2 jobs hit the limit and are slower.
+CLASSIFY_CONCURRENCY = int(os.environ.get("CLASSIFY_CONCURRENCY", "1"))
 # Hard cap on classify+compare calls per worker process per hour, regardless of
 # IP. With Cloud Run max-instances this bounds total CPU spend even against a
 # botnet rotating IPs (total = cap x workers x max instances).

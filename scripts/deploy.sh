@@ -50,7 +50,8 @@ echo "== Build & deploy ${SERVICE}"
 # --concurrency 40: a class of 35 downloading Explore light maps over slow wifi holds
 # 35 slots at once, and requests past the last slot may be rejected. Downloads are light;
 # the heavy classifier jobs queue inside the app (CLASSIFY_CONCURRENCY). For a class
-# that mostly classifies, CONCURRENCY=12 spreads them over more instances sooner.
+# that mostly classifies, MAX_INSTANCES=6 CONCURRENCY=12 spreads the jobs out (each extra
+# instance adds ~$139/month to the worst case, not to normal use).
 g run deploy "$SERVICE" --source . --region "$REGION" \
   --service-account "$SA" --allow-unauthenticated \
   --cpu 2 --memory 2Gi --timeout 300 --concurrency "$CONCURRENCY" \
