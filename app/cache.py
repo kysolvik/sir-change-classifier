@@ -138,10 +138,14 @@ class EmbeddingCache:
             return f"landsat-{config.LANDSAT_CACHE_VERSION}{tag}_{box.key()}_{year}"
         return f"{source}_{box.key()}_{year}"
 
-    async def get_or_read(self, box: Box, year: int, source: str = "aef") -> EmbeddingWindow:
+    async def get_or_read(
+        self, box: Box, year: int, source: str = "aef", refresh: bool = False
+    ) -> EmbeddingWindow:
+        """The window from RAM, the persistent store or the source, in that order.
+        ``refresh`` goes straight to the source and overwrites what is stored."""
         key = self.key(box, year, source)
 
-        hot = self._hot_get(key)
+        hot = None if refresh else self._hot_get(key)
         if hot is not None:
             return hot
 
@@ -153,7 +157,7 @@ class EmbeddingCache:
         fut: asyncio.Future = loop.create_future()
         self._inflight[key] = fut
         try:
-            win = await self._load(key, box, year, source)
+            win = await self._load(key, box, year, source, refresh)
             self._hot_put(key, win)
             fut.set_result(win)
             return win
@@ -163,8 +167,10 @@ class EmbeddingCache:
         finally:
             self._inflight.pop(key, None)
 
-    async def _load(self, key: str, box: Box, year: int, source: str) -> EmbeddingWindow:
-        data = await asyncio.to_thread(self.backend.get, key)
+    async def _load(
+        self, key: str, box: Box, year: int, source: str, refresh: bool = False
+    ) -> EmbeddingWindow:
+        data = None if refresh else await asyncio.to_thread(self.backend.get, key)
         if data is not None:
             return decode(data)
         # Cold: read from the source, then persist for everyone else.

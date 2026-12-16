@@ -54,6 +54,34 @@ default and the composites are **built offline** by the warm job (below). Adding
 another source (e.g. raw Sentinel-2) means a reader in `app/cache.py` and an
 entry in `config.FEATURE_SOURCES`; the API and UI are driven by that table.
 
+### Explore light (the introductory mode and homepage, `index.html`)
+
+A guided lesson to use *before* the classifier. Students click a pixel and see how much
+of each Landsat band it reflects, build NDVI and NDWI from two bands, and watch both
+change. Six steps: the spectrum, spectral signatures (with a mystery-pixel quiz), false
+colour, indices and cutoffs, change over time (with investigations), and written answers
+they can download. **Start over** clears everything saved in the browser, for the next student. The order follows Knudby's
+[*Remote Sensing*](https://geo.libretexts.org/Bookshelves/Geography_(Physical)/Remote_Sensing_(Knudby)).
+
+* **Three fixed areas:** New York City (1985–2025, every 5 years), Rondônia
+  (1985–2025) and the 2023 Québec fire near Lebel-sur-Quévillon (1985–2026, yearly from 2022).
+* **Same season every time.** Annual composites mix seasons and make NYC look like it is
+  greening, so these use summer (or dry-season) scenes only. See `app/spectral.py`.
+* **The browser does the math.** The server sends each area + year once as a packed array
+  of all six bands (2–6 MB, cached); spectra, indices, cutoffs and change maps are
+  computed on the student's machine.
+* **Edit the lesson** in `web/spectral-content.js`: places, quiz pixels, investigations,
+  questions. `uv run pytest tests/test_spectral.py` catches coordinates outside an area
+  and years that don't exist.
+* **NDWI means two things.** Here it is green vs NIR (McFeeters 1996, open water). Knudby
+  uses the name for NIR vs SWIR (Gao 1996, water in leaves), which this page leaves out.
+
+Build the data once (27 area-years, ~20 min, ~100 MB); locally it is also built on first use:
+
+```bash
+uv run python -m scripts.warm_cache --source spectral      # add --area nyc, --years 2025 or --force
+```
+
 ## Run locally
 
 ```bash
@@ -61,7 +89,8 @@ uv sync
 uv run uvicorn app.main:app --reload      # http://127.0.0.1:8000
 ```
 
-Open the page, pick a preset (or type a lat/lon), add ~5 points per class, and
+The homepage is Explore light. For the classifier, choose **Classify land cover**
+(`/classifier.html`), pick a preset (or type a lat/lon), add ~5 points per class, and
 click **Train & classify**. The first look at a new area takes ~10–40 s while the
 embeddings are fetched; after that it is cached and fast.
 
@@ -91,6 +120,8 @@ uv run pytest -m live         # tests that read the REAL sources (network, ~4 mi
 | `RATE_LIMIT` | `60/minute` | Per-IP limit on `/classify` and `/compare` (a classroom behind one NAT shares an IP). |
 | `RATE_LIMIT_DEFAULT` | `300/minute` | Per-IP limit on every path, static files included. |
 | `GLOBAL_CLASSIFY_PER_HOUR` | `150` | Classify+compare calls per worker process per hour, all IPs combined; beyond it the API returns 503. |
+| `SPECTRAL_BUILD_ON_REQUEST` | `1` locally, `0` with a GCS cache | Whether Explore light may build a missing area-year on request (~1 min, >1 GB RAM for NYC). |
+| `GLOBAL_CUBES_PER_HOUR` | `1000` | Explore light downloads per worker process per hour, all IPs combined (a class of 25 uses ~500). |
 | `MAX_CLASSES` / `MAX_POINTS` | `12` / `500` | Request guard rails. |
 | `DEFAULT_CLASSIFIER` | `rf` | `rf` (random forest) or `knn`. |
 | `RF_N_ESTIMATORS` | `50` | Trees in the random forest; prediction time scales with it (~3.5 s per 10 km window on 2 vCPU). |
@@ -104,6 +135,8 @@ PROJECT=solvik-montero-sir ./scripts/deploy.sh                 # first deploy & 
 GCS_CACHE_BUCKET=solvik-montero-sir-aef-cache uv run python -m scripts.warm_cache   # once
 # Landsat for every preset and year (~252 composites, ~1 h serially):
 GCS_CACHE_BUCKET=solvik-montero-sir-aef-cache uv run python -m scripts.warm_cache --source landsat --all-years
+# Explore light (27 area-years, ~20 min). Required: a deployed server never builds these itself.
+GCS_CACHE_BUCKET=solvik-montero-sir-aef-cache uv run python -m scripts.warm_cache --source spectral
 ```
 
 Warm Landsat **before** students use it: an unwarmed (preset, year) composites

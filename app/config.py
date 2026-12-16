@@ -119,6 +119,21 @@ LANDSAT_ETM_TO_OLI = {  # band: (slope, intercept)
 # harmonisation setting is part of the key too (see cache.EmbeddingCache.key).
 LANDSAT_CACHE_VERSION = "v3"
 
+# --- Spectral mode ("Explore light") -----------------------------------------
+# Areas, epochs and packing live in app/spectral.py. Bump when they change in a way
+# that makes already-built epochs wrong.
+SPECTRAL_CACHE_VERSION = "v1"
+# Building an epoch reads up to 30 full scenes (~1 min and >1 GB of RAM for NYC), so
+# a deployed server (GCS cache set) only serves what the warm job prepared.
+SPECTRAL_BUILD_ON_REQUEST = (
+    os.environ.get("SPECTRAL_BUILD_ON_REQUEST", "0" if GCS_CACHE_BUCKET else "1") == "1"
+)
+# Each epoch is a 2-6 MB download, so egress is the cost to bound. Per worker process
+# per hour, all IPs combined. A student doing the whole lesson opens ~20 of the 27
+# epochs (browsers keep them afterwards), so a class of 25 is ~500.
+GLOBAL_CUBES_PER_HOUR = int(os.environ.get("GLOBAL_CUBES_PER_HOUR", "1000"))
+MAX_SERIES_POINTS = 12
+
 
 @dataclass(frozen=True)
 class FeatureSource:

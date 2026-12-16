@@ -15,7 +15,7 @@ from typing import ClassVar, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -23,7 +23,7 @@ from slowapi.errors import RateLimitExceeded
 from limits import parse as parse_limit
 import numpy as np
 
-from . import classify, colorize, config, embeddings, geo
+from . import classify, colorize, config, embeddings, geo, spectral
 from .cache import cache
 
 WEB_DIR = pathlib.Path(__file__).resolve().parent.parent / "web"
@@ -66,6 +66,7 @@ class HourlyCap:
 
 
 classify_cap = HourlyCap(config.GLOBAL_CLASSIFY_PER_HOUR)
+cube_cap = HourlyCap(config.GLOBAL_CUBES_PER_HOUR)
 
 
 def _require_capacity() -> None:
@@ -181,6 +182,27 @@ def _require_source_allowed(box: geo.Box, source: str) -> None:
     reason = _source_blocked(box, source)
     if reason:
         raise HTTPException(400, reason)
+
+
+def _spectral_area(area_id: str, year: int | None = None) -> spectral.Area:
+    area = spectral.AREAS.get(area_id)
+    if area is None:
+        raise HTTPException(404, f"unknown area '{area_id}'")
+    if year is not None and year not in {e.year for e in area.epochs}:
+        raise HTTPException(404, f"{area.name} has no {year} image")
+    return area
+
+
+def _parse_points(text: str) -> list[tuple[float, float]]:
+    """``"lat,lon;lat,lon"`` -> points, rejecting anything malformed or out of range."""
+    try:
+        points = [tuple(map(float, p.split(","))) for p in text.split(";")]
+        ok = all(len(p) == 2 and abs(p[0]) <= 85 and abs(p[1]) <= 180 for p in points)
+    except ValueError:
+        ok = False
+    if not ok or len(points) > config.MAX_SERIES_POINTS:
+        raise HTTPException(422, f"points must be 1-{config.MAX_SERIES_POINTS} lat,lon pairs")
+    return points
 
 
 def _png_data_url(png: bytes) -> str:
@@ -488,6 +510,53 @@ def create_app() -> FastAPI:
                 "coverage": coverage,
             }
         )
+
+    # --- spectral mode ("Explore light"): see app/spectral.py ---
+    @app.get("/api/spectral/config")
+    async def spectral_config() -> dict:
+        return spectral.describe()
+
+    @app.get("/api/spectral/cube/{area_id}/{year}")
+    @limiter.limit(config.IMAGERY_RATE_LIMIT)
+    async def spectral_cube(request: Request, area_id: str, year: int) -> Response:
+        """All six bands for one area + epoch, packed (``spectral.pack``) and gzipped."""
+        area = _spectral_area(area_id, year)
+        if not cube_cap.try_acquire():
+            raise HTTPException(503, "Lots of people are exploring right now. Try again soon.")
+        try:
+            data = await spectral.store.cube(area, year)
+        except (spectral.NotPreparedError, embeddings.NoDataError) as exc:
+            raise HTTPException(503, str(exc))
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            # Already gzipped, so GZipMiddleware leaves it alone. The URL carries the
+            # cache version, so browsers may keep it for the rest of the week.
+            headers={"Content-Encoding": "gzip", "Cache-Control": "public, max-age=604800"},
+        )
+
+    @app.get("/api/spectral/stats/{area_id}")
+    @limiter.limit(config.IMAGERY_RATE_LIMIT)
+    async def spectral_stats(request: Request, area_id: str) -> JSONResponse:
+        """Index histograms per zone for every epoch of an area."""
+        area = _spectral_area(area_id)
+        try:
+            epochs = await spectral.store.stats(area)
+        except (spectral.NotPreparedError, embeddings.NoDataError) as exc:
+            raise HTTPException(503, str(exc))
+        return JSONResponse({"area": area.id, "epochs": epochs})
+
+    @app.get("/api/spectral/series/{area_id}")
+    @limiter.limit(config.IMAGERY_RATE_LIMIT)
+    async def spectral_series(request: Request, area_id: str, points: str) -> JSONResponse:
+        """Reflectance through time at up to ``MAX_SERIES_POINTS`` points."""
+        area = _spectral_area(area_id)
+        parsed = _parse_points(points)
+        try:
+            series = await spectral.store.series(area, parsed)
+        except (spectral.NotPreparedError, embeddings.NoDataError) as exc:
+            raise HTTPException(503, str(exc))
+        return JSONResponse({"years": [e.year for e in area.epochs], "series": series})
 
     if WEB_DIR.is_dir():
         app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

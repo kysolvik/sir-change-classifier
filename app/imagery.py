@@ -20,12 +20,25 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import os
 import warnings
 
 import numpy as np
 
 from . import config, embeddings, geo
 from .embeddings import EmbeddingWindow, NoDataError
+
+# GDAL waits forever on a connection that goes quiet, which hangs a whole composite
+# (seen in the warm job). Give up after 30 s of silence and retry; GDAL reads these
+# from the environment on every request.
+for _option, _value in {
+    "GDAL_HTTP_CONNECTTIMEOUT": "15",
+    "GDAL_HTTP_LOW_SPEED_LIMIT": "1000",  # bytes/s ...
+    "GDAL_HTTP_LOW_SPEED_TIME": "30",  # ... for this many seconds
+    "GDAL_HTTP_MAX_RETRY": "4",
+    "GDAL_HTTP_RETRY_DELAY": "1",
+}.items():
+    os.environ.setdefault(_option, _value)
 
 OLI_PLATFORMS = ("landsat-8", "landsat-9")
 LEGACY_PLATFORMS = ("landsat-4", "landsat-5", "landsat-7")
@@ -49,16 +62,16 @@ def _slc_off(item) -> bool:
     return item.datetime.date() >= dt.date.fromisoformat(config.LANDSAT7_SLC_OFF)
 
 
-def select_scenes(items: list) -> list:
+def select_scenes(items: list, max_scenes: int | None = None) -> list:
     """Pick the scenes to composite: least cloudy first, striped Landsat 7 last.
 
-    Takes ``LANDSAT_MAX_SCENES``; if the pick is striped Landsat 7 only, takes
+    Takes ``max_scenes`` (default ``LANDSAT_MAX_SCENES``); if the pick is striped Landsat 7 only, takes
     ``LANDSAT_SLC_OFF_SCENE_FACTOR`` times as many so the gaps fill in.
     """
     ranked = sorted(
         items, key=lambda it: (_slc_off(it), it.properties.get("eo:cloud_cover", 100))
     )
-    n = config.LANDSAT_MAX_SCENES
+    n = config.LANDSAT_MAX_SCENES if max_scenes is None else max_scenes
     if ranked and all(_slc_off(it) for it in ranked[:n]):
         n *= config.LANDSAT_SLC_OFF_SCENE_FACTOR
     return ranked[:n]
@@ -73,35 +86,51 @@ def to_reflectance(dn: np.ndarray, band: str, legacy: bool) -> np.ndarray:
     return sr
 
 
-def _build_composite(box: geo.Box, year: int) -> EmbeddingWindow:
-    import odc.stac
+def find_scenes(
+    bounds: tuple[float, float, float, float], date_ranges: list[str], platforms: tuple[str, ...]
+) -> list:
+    """Every mostly-clear scene touching lon/lat ``bounds`` in the given date ranges."""
     import planetary_computer
     import pystac_client
-    from odc.geo.geobox import GeoBox
 
     catalog = pystac_client.Client.open(
         config.PC_STAC_URL, modifier=planetary_computer.sign_inplace
     )
-    search = catalog.search(
-        collections=[config.LANDSAT_COLLECTION],
-        bbox=box.lonlat_bounds(),
-        datetime=f"{year}-01-01/{year}-12-31",
-        query={
-            "eo:cloud_cover": {"lt": config.LANDSAT_CLOUD_MAX},
-            "platform": {"in": list(platforms_for(year))},
-        },
-    )
-    items = select_scenes(list(search.items()))
-    if not items:
-        raise NoDataError(f"No usable Landsat scenes here for {year}.")
-    legacy = year < OLI_FIRST_YEAR
+    items = []
+    for dates in date_ranges:
+        search = catalog.search(
+            collections=[config.LANDSAT_COLLECTION],
+            bbox=bounds,
+            datetime=dates,
+            query={
+                "eo:cloud_cover": {"lt": config.LANDSAT_CLOUD_MAX},
+                "platform": {"in": list(platforms)},
+            },
+        )
+        items.extend(search.items())
+    return items
 
-    geobox = GeoBox.from_bbox(
-        (box.xmin, box.ymin, box.xmax, box.ymax),
-        crs=f"EPSG:{box.epsg}",
-        resolution=config.LANDSAT_RES_M,
-        tight=True,
-    )
+
+def invalid_mask(qa: np.ndarray) -> np.ndarray:
+    """Pixels to drop: fill, cloud, cirrus, shadow.
+
+    QA 0 is never a real observation (a clear pixel has its "clear" bit set), but
+    it is what the loader writes outside a scene's footprint in some cases, next to
+    reflectance DNs of 0. Without this check those pixels count as reflectance -0.2
+    and drag the median down wherever a box straddles the edge of a satellite track.
+    """
+    qa = qa.astype("uint16")
+    return (qa == 0) | ((qa & config.LANDSAT_QA_MASK) != 0)
+
+
+def median_composite(items: list, geobox, legacy: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cloud-masked per-pixel median of ``items`` on ``geobox``.
+
+    Returns ``(array, x, y)``: north-up float32 reflectance ``(H, W, n_bands)`` with
+    NaN where no clear observation exists, and the pixel-centre coordinates.
+    """
+    import odc.stac
+
     ds = odc.stac.load(
         items,
         bands=config.LANDSAT_BANDS + ["qa_pixel"],
@@ -112,7 +141,7 @@ def _build_composite(box: geo.Box, year: int) -> EmbeddingWindow:
     ds.load()
 
     # Drop cloud/shadow/cirrus/fill pixels, scale to reflectance, median over time.
-    invalid = (ds["qa_pixel"].values.astype("uint16") & config.LANDSAT_QA_MASK) != 0
+    invalid = invalid_mask(ds["qa_pixel"].values)
     bands = []
     for b in config.LANDSAT_BANDS:
         sr = to_reflectance(ds[b].values, b, legacy)
@@ -121,18 +150,35 @@ def _build_composite(box: geo.Box, year: int) -> EmbeddingWindow:
             warnings.simplefilter("ignore", RuntimeWarning)
             bands.append(np.clip(np.nanmedian(sr, axis=0), 0, 1))
     arr = np.stack(bands, axis=-1).astype("float32")  # (H, W, n_bands); NaN = masked
-    if not np.isfinite(arr).any():
-        raise NoDataError(f"Landsat scenes for {year} are all cloud here.")
-
     xc = np.asarray(ds["x"].values)
     yc = np.asarray(ds["y"].values)
     if yc[0] < yc[-1]:  # ascending -> flip to north-up (odc is normally descending)
-        arr = arr[::-1, :, :]
+        arr, yc = arr[::-1, :, :], yc[::-1]
+    return np.ascontiguousarray(arr), xc, yc
+
+
+def _build_composite(box: geo.Box, year: int) -> EmbeddingWindow:
+    from odc.geo.geobox import GeoBox
+
+    items = select_scenes(
+        find_scenes(box.lonlat_bounds(), [f"{year}-01-01/{year}-12-31"], platforms_for(year))
+    )
+    if not items:
+        raise NoDataError(f"No usable Landsat scenes here for {year}.")
+
+    geobox = GeoBox.from_bbox(
+        (box.xmin, box.ymin, box.xmax, box.ymax),
+        crs=f"EPSG:{box.epsg}",
+        resolution=config.LANDSAT_RES_M,
+        tight=True,
+    )
+    arr, xc, yc = median_composite(items, geobox, legacy=year < OLI_FIRST_YEAR)
+    if not np.isfinite(arr).any():
+        raise NoDataError(f"Landsat scenes for {year} are all cloud here.")
     return EmbeddingWindow(
-        array=np.ascontiguousarray(arr),
+        array=arr,
         x0=float(xc.min()),
         y0=float(yc.max()),
         pix=config.LANDSAT_RES_M,
         epsg=box.epsg,
     )
-
