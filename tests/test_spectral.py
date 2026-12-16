@@ -183,6 +183,18 @@ def test_concurrent_requests_build_once(backend, monkeypatch):
     assert calls == [2020]
 
 
+def test_a_class_opening_through_time_unpacks_each_epoch_once(built, monkeypatch):
+    real, calls = spectral.unpack, []
+    monkeypatch.setattr(spectral, "unpack", lambda data: calls.append(1) or real(data))
+
+    async def run():
+        store = spectral.SpectralStore()
+        return await asyncio.gather(*(store.series(AREA, [(40.0, -74.0)]) for _ in range(10)))
+
+    results = asyncio.run(run())
+    assert all(r == results[0] for r in results) and len(calls) == len(AREA.epochs)
+
+
 # --- the lesson's places -----------------------------------------------------
 def test_lesson_places_are_inside_their_area_and_years_exist():
     """Editing web/spectral-content.js is encouraged; this catches typos in it."""

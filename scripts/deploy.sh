@@ -18,6 +18,8 @@ SERVICE=${SERVICE:-sir-classifier}
 BUCKET=${BUCKET:-${PROJECT}-aef-cache}
 SA_NAME=${SA_NAME:-sir-classifier}
 MAX_INSTANCES=${MAX_INSTANCES:-3}
+MIN_INSTANCES=${MIN_INSTANCES:-0}  # 1 on a class day avoids the cold start (<$0.20/hour)
+CONCURRENCY=${CONCURRENCY:-40}
 BUDGET_USD=${BUDGET_USD:-50}
 ALERT_EMAIL=${ALERT_EMAIL:-$(gcloud config get-value account 2>/dev/null)}
 SKIP_ALERTS=${SKIP_ALERTS:-}  # set to 1 on redeploys to skip budget/alert setup
@@ -45,13 +47,14 @@ g storage buckets add-iam-policy-binding "gs://${BUCKET}" \
   --member "serviceAccount:${SA}" --role roles/storage.objectAdmin >/dev/null
 
 echo "== Build & deploy ${SERVICE}"
-# --concurrency 8: RF prediction already uses both vCPUs, so extra concurrency
-# adds no throughput, but lets a classroom burst queue inside the instance
-# instead of being rejected (3 x 8 = 24 slots for ~20 students).
+# --concurrency 40: a class of 35 downloading Explore light maps over slow wifi holds
+# 35 slots at once, and requests past the last slot may be rejected. Downloads are light;
+# the heavy classifier jobs queue inside the app (CLASSIFY_CONCURRENCY). For a class
+# that mostly classifies, CONCURRENCY=12 spreads them over more instances sooner.
 g run deploy "$SERVICE" --source . --region "$REGION" \
   --service-account "$SA" --allow-unauthenticated \
-  --cpu 2 --memory 2Gi --timeout 300 --concurrency 8 \
-  --min-instances 0 --max-instances "$MAX_INSTANCES" --cpu-throttling \
+  --cpu 2 --memory 2Gi --timeout 300 --concurrency "$CONCURRENCY" \
+  --min-instances "$MIN_INSTANCES" --max-instances "$MAX_INSTANCES" --cpu-throttling \
   --set-env-vars "GCS_CACHE_BUCKET=${BUCKET},INPROC_CACHE_SIZE=4,WEB_CONCURRENCY=2"
 
 [[ -n "$SKIP_ALERTS" ]] && exit 0
