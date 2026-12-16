@@ -3,176 +3,196 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Land Cover Classifier</title>
+  <title>Explore light: what Landsat sees</title>
   <link
     rel="stylesheet"
     href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="spectral.css" />
 </head>
-<body>
+<body class="spectral">
   <div id="app">
     <aside id="panel">
+      <nav class="modes" aria-label="Choose a mode">
+        <a href="./" aria-current="page">Explore light</a>
+        <a href="classifier.html">Classify land cover</a>
+      </nav>
       <header class="panel-head">
-        <h1>Land Cover Classifier</h1>
-        <p class="sub">Teach the computer to map land cover from satellite embeddings.</p>
+        <div class="title-row">
+          <h1>Explore light</h1>
+          <button class="btn small ghost" id="start-over" type="button">Start over</button>
+        </div>
+        <p class="sub">See the world the way a satellite does, one color of light at a time.</p>
       </header>
 
-      <!-- 1. Study area -->
+      <!-- 1. The spectrum -->
       <section class="card step-card" data-step="1">
-        <h2><span class="step">1</span> Pick a study area</h2>
-        <label class="field">
-          <span>Example places</span>
-          <select id="preset"><option value="">Choose an example…</option></select>
-        </label>
-        <div class="latlon">
-          <label class="field"><span>Latitude</span>
-            <input id="lat" type="number" step="0.0001" placeholder="37.7749" /></label>
-          <label class="field"><span>Longitude</span>
-            <input id="lon" type="number" step="0.0001" placeholder="-122.4194" /></label>
+        <h2><span class="step">1</span> Light you can’t see</h2>
+        <div class="step-body">
+          <p>Your eyes catch only a thin slice of the Sun’s light. Landsat satellites, 705&nbsp;km up,
+            measure that slice <b>plus three kinds of infrared light</b> that are invisible to you.</p>
+          <div id="em-diagram"></div>
+          <p>Each kind of light it measures is called a <b>band</b>. The number it records is
+            <b>reflectance</b>: what share of the sunlight bounced back. 0% is black, 100% is a perfect mirror.</p>
+
+          <div class="predict" data-predict="nir-park"></div>
+
+          <p class="try"><b>Look through one band at a time.</b> Every picture uses the same brightness
+            scale, so brighter really means more light bounced back.</p>
+          <div class="band-buttons" id="band-buttons"></div>
+          <details>
+            <summary>Is infrared the same as heat?</summary>
+            <p>Not here. These infrared bands are still <i>reflected sunlight</i>, just longer waves than red.
+              Things at Earth’s temperatures glow at much longer waves (about 10&nbsp;µm), which needs a
+              different, thermal, sensor. Landsat has one of those too, but we aren’t using it.</p>
+          </details>
         </div>
-        <button id="go" class="btn">Go to area</button>
-        <p class="hint" id="area-hint">A <b id="box-km">10</b>&nbsp;km box will be placed around your point. Right-click the map to move it.</p>
-        <p class="hint" id="imagery-date"></p>
       </section>
 
-      <!-- 2. Classes -->
+      <!-- 2. Spectral signatures -->
       <section class="card step-card" data-step="2">
-        <h2><span class="step">2</span> Define classes</h2>
-        <ul id="class-list" class="class-list"></ul>
-        <div class="add-class">
-          <input id="new-class" type="text" placeholder="e.g. water" maxlength="24" />
-          <input id="new-color" type="color" value="#1f78b4" title="class colour" />
-          <button id="add-class" class="btn small">Add</button>
+        <h2><span class="step">2</span> Every surface has a fingerprint</h2>
+        <div class="step-body">
+          <p><b>Click anywhere on the map.</b> The chart shows how much of each kind of light that one
+            pixel, about the size of a baseball infield (30&nbsp;m), bounces back. That curve is its
+            <b>spectral signature</b>.</p>
+          <p class="try"><b>Compare these places:</b></p>
+          <div class="chips" id="place-chips"></div>
+
+          <details open>
+            <summary>What makes each curve look that way?</summary>
+            <ul class="why">
+              <li><b>Plants</b> swallow blue and red light: chlorophyll uses it to make sugar. They bounce back
+                a little more green, and a <i>lot</i> of near infrared, scattered by the air spaces inside leaves.
+                Water in the leaves then soaks up shortwave infrared.</li>
+              <li><b>Water</b> reflects a little blue and green and swallows nearly all infrared.</li>
+              <li><b>Soil, sand and concrete</b> climb slowly from blue to shortwave infrared, with no sudden jump.</li>
+              <li><b>Burned ground</b> loses its leaves, so near infrared drops. Dry char and bare soil push
+                shortwave infrared up.</li>
+            </ul>
+          </details>
+
+          <div class="quiz" id="quiz"></div>
         </div>
       </section>
 
-      <!-- 3. Points -->
+      <!-- 3. Composites -->
       <section class="card step-card" data-step="3">
-        <h2><span class="step">3</span> Add training points</h2>
-        <p class="hint">Select a class above, then click the map to drop points on that
-          cover type. Aim for at least 5-10 per class. Click a point to remove it.</p>
-        <div class="row">
-          <button id="undo" class="btn small ghost">Undo last</button>
-          <button id="clear-points" class="btn small ghost">Clear points</button>
+        <h2><span class="step">3</span> Paint with invisible light</h2>
+        <div class="step-body">
+          <p>A screen can only make red, green and blue. So to <i>see</i> infrared, we pick three bands
+            and let each one control one screen color. That’s a <b>false-color</b> image.</p>
+          <div class="mix-buttons" id="mix-buttons"></div>
+          <div class="mixer" id="mixer"></div>
+          <div class="predict" data-predict="why-red"></div>
+          <p class="try"><b>Make your own.</b> Change the three menus. Can you find a mix where water,
+            trees and buildings are three clearly different colors?</p>
         </div>
-        <p class="hint">Labelling an older year? Step 7 can show Landsat pictures of
-          this place back to 1984.</p>
       </section>
 
-      <!-- 4. Train the model -->
+      <!-- 4. Indices -->
       <section class="card step-card" data-step="4">
-        <h2><span class="step">4</span> Train the model</h2>
-        <label class="field"><span>Features</span>
-          <select id="feature-source"></select>
-        </label>
-        <p class="hint" id="feature-note"></p>
-        <label class="field"><span>Method</span>
-          <select id="classifier">
-            <option value="rf">Random forest</option>
-            <option value="knn">K-nearest neighbours</option>
-          </select>
-        </label>
-        <label class="field"><span>Training year</span>
-          <select id="train-year"></select>
-        </label>
-        <p class="hint" id="train-year-hint"></p>
-        <button id="train" class="btn primary">Train model</button>
-        <p class="hint" id="train-accuracy" hidden></p>
-        <button id="evaluate" class="btn small ghost evaluate-btn" type="button"
-          title="Score your points with every feature type, on the same points and folds">
-          Compare feature types</button>
-        <div id="feature-compare" class="feature-compare" hidden></div>
+        <h2><span class="step">4</span> Turn two bands into one number</h2>
+        <div class="step-body">
+          <p>If plants are dark in red and bright in near infrared, then the <i>gap</i> between those two
+            bands tells you how much green plant is there. A <b>spectral index</b> turns that gap into one
+            number from −1 to +1.</p>
+          <div class="index-buttons" id="index-buttons"></div>
+          <div id="index-card" class="index-card"></div>
+
+          <label class="field threshold">
+            <span><input type="checkbox" id="paint-on" /> <span id="paint-label"></span></span>
+            <input id="threshold" type="range" min="-0.4" max="0.9" step="0.02" />
+          </label>
+          <p class="hint" id="paint-result"></p>
+
+          <div class="predict" data-predict="why-divide"></div>
+        </div>
       </section>
 
-      <!-- 5. Classify -->
+      <!-- 5. Change -->
       <section class="card step-card" data-step="5">
-        <h2><span class="step">5</span> Classify</h2>
-        <div class="year-block">
-          <div class="year-head">
-            <span>Year: <b id="year-label">2025</b></span>
-            <span id="trained-note" class="trained-note"></span>
+        <h2><span class="step">5</span> Watch the land change</h2>
+        <div class="step-body">
+          <p>Landsat satellites have been taking this same picture since the 1980s. Subtract one year’s
+            index from another’s, and what’s left is <b>change</b>.</p>
+          <div class="latlon">
+            <label class="field"><span>Year A (before)</span><select id="year-a"></select></label>
+            <label class="field"><span>Year B (after)</span><select id="year-b"></select></label>
           </div>
-          <input id="year" type="range" min="2017" max="2025" step="1" value="2025" />
+          <div class="segment" id="change-view" role="group" aria-label="What the map shows"></div>
+          <p class="hint" id="change-result"></p>
+
+          <p class="try"><b>Investigate:</b></p>
+          <div id="cases"></div>
+
+          <details>
+            <summary>Is that change real?</summary>
+            <p>Scientists always ask this. Three things can fake a change:</p>
+            <ul class="why">
+              <li><b>Season.</b> A leafless tree in March looks “lost” next to July. <span id="season-note"></span></li>
+              <li><b>Clouds, haze and smoke.</b> We combine several clear days and keep the middle value for each pixel.</li>
+              <li><b>Different satellites.</b> Landsat 5 (before 2013) and Landsat 8 and 9 (after) measure slightly
+                different slices of light, so treat changes smaller than about 0.1 as “can’t tell”. The map
+                leaves those pale.</li>
+            </ul>
+          </details>
         </div>
-        <button id="classify" class="btn primary">Classify</button>
-        <label class="field opacity">
-          <span>Overlay opacity</span>
-          <input id="opacity" class="opacity-input" type="range" min="0" max="100" step="5" value="70" />
-        </label>
-        <p class="hint" id="classify-hint">Train a model (step 4) first.</p>
       </section>
 
-      <!-- 6. Compare two years -->
+      <!-- 6. Wrap-up -->
       <section class="card step-card" data-step="6">
-        <h2><span class="step">6</span> Compare two years</h2>
-        <p class="hint">Apply your trained model to two years and colour every place the
-          class changed.</p>
-        <div class="latlon">
-          <label class="field"><span>Year A</span>
-            <select id="compare-a"></select></label>
-          <label class="field"><span>Year B</span>
-            <select id="compare-b"></select></label>
-        </div>
-        <button id="compare" class="btn primary">Compare</button>
-        <p class="hint" id="compare-note" hidden></p>
-        <ul id="transitions" class="legend"></ul>
-      </section>
-
-      <!-- 7. Satellite imagery -->
-      <section class="card step-card" data-step="7">
-        <h2><span class="step">7</span> Look at the satellite pictures</h2>
-        <p class="hint">See what the satellite actually saw. Flip between your two
-          comparison years to check whether the changes the model found are real.</p>
-        <label class="field"><span>Imagery</span>
-          <select id="imagery-style">
-            <option value="">Esri basemap (recent, mixed dates)</option>
-          </select>
-        </label>
-        <div class="year-stepper" id="imagery-year-row" hidden>
-          <button id="imagery-prev" class="btn small ghost" type="button" title="previous year">&#9664;</button>
-          <select id="imagery-year" aria-label="Landsat imagery year"></select>
-          <button id="imagery-next" class="btn small ghost" type="button" title="next year">&#9654;</button>
-        </div>
-        <div class="row jump-row" id="imagery-jumps" hidden>
-          <button class="btn small ghost" type="button" data-jump="a"></button>
-          <button class="btn small ghost" type="button" data-jump="b"></button>
-        </div>
-        <p class="hint" id="imagery-note"></p>
-        <label class="field opacity">
-          <span>Classification overlay opacity</span>
-          <input id="opacity-7" class="opacity-input" type="range" min="0" max="100" step="5" value="70" />
-        </label>
-      </section>
-
-      <!-- Results -->
-      <section class="card" id="results" hidden>
-        <h2>Results</h2>
-        <div id="stats" class="stats"></div>
-        <ul id="legend" class="legend"></ul>
-      </section>
-
-      <section class="card project">
-        <div class="row">
-          <button id="export" class="btn small ghost">Export project</button>
-          <button id="import-btn" class="btn small ghost">Import project</button>
-          <input id="import" type="file" accept="application/json" hidden />
+        <h2><span class="step">6</span> Show what you know</h2>
+        <div class="step-body">
+          <p>Answer in your own words. Your answers stay on this computer until you download them.</p>
+          <div id="exit-questions"></div>
+          <div class="row">
+            <button class="btn small" id="download-notes" type="button">Download my notes</button>
+            <button class="btn small ghost" id="download-csv" type="button">Pixel data (CSV)</button>
+          </div>
         </div>
       </section>
 
       <footer class="panel-foot">
-        <p>Embeddings: AlphaEarth Foundations (Google/DeepMind), CC-BY 4.0, via Source Cooperative.</p>
-        <p>Landsat: USGS Landsat Collection 2 Level-2, via Microsoft Planetary Computer.</p>
+        <p>Landsat: USGS Landsat Collection 2 Level-2 surface reflectance, via Microsoft Planetary Computer.</p>
+        <p>Borough outlines: NYC Open Data.</p>
+        <p>Lesson sequence draws on Knudby, <a href="https://geo.libretexts.org/Bookshelves/Geography_(Physical)/Remote_Sensing_(Knudby)" target="_blank" rel="noopener"><i>Remote Sensing</i></a> (CC BY).</p>
       </footer>
     </aside>
 
-    <main id="map-wrap">
-      <div id="map"></div>
-      <div id="status" class="status" hidden></div>
-      <div id="coords" class="coords" hidden></div>
+    <main id="stage">
+      <div id="toolbar">
+        <div class="segment" id="area-tabs" role="group" aria-label="Place"></div>
+        <div class="years" id="year-pills" role="group" aria-label="Year"></div>
+      </div>
+      <div id="map-wrap">
+        <div id="map"></div>
+        <div id="status" class="status" role="status" hidden></div>
+        <div id="legend-box" class="map-card" aria-live="polite"></div>
+        <label class="map-card peek" title="Fade the Landsat pixels to see the sharp, recent photo underneath">
+          <span>Sharp photo</span>
+          <input id="opacity" type="range" min="0" max="100" value="100" aria-label="Landsat layer opacity" />
+          <span>Landsat</span>
+        </label>
+      </div>
+      <section id="dock" aria-label="Charts">
+        <div class="dock-head">
+          <div class="tabs" id="dock-tabs" role="tablist">
+            <button role="tab" data-tab="spectrum">Spectral signature</button>
+            <button role="tab" data-tab="time">Through time</button>
+          </div>
+          <div class="pins" id="pin-list"></div>
+        </div>
+        <div class="dock-body" id="dock-body"></div>
+      </section>
     </main>
   </div>
 
+  <div id="tooltip" class="tooltip" hidden></div>
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
-  <script src="app.js"></script>
+  <script src="spectral-content.js"></script>
+  <script src="spectral-charts.js"></script>
+  <script src="spectral.js"></script>
 </body>
 </html>
